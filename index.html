@@ -3,274 +3,430 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>พลังเวทมนตร์จากมือ</title>
+<title>จอมเวทวาดอากาศ</title>
 <style>
-  body{margin:0;background:#111;color:#fff;font-family:system-ui,sans-serif;text-align:center;padding:16px}
-  canvas{width:100%;max-width:800px;border-radius:12px;background:#000}
-  button{font-size:18px;padding:12px 24px;border:0;border-radius:8px;background:#22c55e;color:#000;margin:8px}
-  #status{font-size:22px;margin:8px;min-height:1.5em}
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(circle at 50% 0,#241a4a,#08060f 70%) fixed;color:#eee;font-family:system-ui,sans-serif;text-align:center;padding:12px}
+  h1{margin:4px;font-size:24px}
+  #view{width:100%;max-width:900px;margin:auto;border-radius:14px;background:#0b0916;touch-action:none;display:block;border:1px solid #6d4aff66}
+  button{font:600 16px system-ui;padding:10px 16px;border:1px solid #8b6cff;border-radius:10px;background:#2b1f63;color:#fff;margin:4px;cursor:pointer}
+  button.on{background:#8b6cff}
+  #status{min-height:1.6em;font-size:17px;margin:8px}
+  #book{position:fixed;inset:0;background:#08060ff5;overflow:auto;padding:12px;z-index:5}
+  #book[hidden]{display:none}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;max-width:900px;margin:12px auto}
+  .card{background:#17112f;border:1px solid #4a3a90;border-radius:12px;padding:8px;cursor:pointer}
+  .card canvas{width:100%;max-width:140px;aspect-ratio:1;display:block;margin:auto}
+  .card small{display:block;color:#bbb}
+  .how{max-width:520px;margin:12px auto;text-align:left;line-height:1.7}
 </style>
 </head>
 <body>
-<h2>พลังเวทมนตร์จากมือ</h2>
-<button id="start">เปิดกล้อง</button>
-<div id="status">กดปุ่มเพื่อเริ่ม</div>
-<p>แบมือหงาย = ไฟ แล้วผลักเข้าหากล้อง · ดีดนิ้ว = ไฟนิ้วโป้ง (หุบโป้ง/เป่าเพื่อดับ) · ชูชี้ = บอลแดง · ชูชี้+กลาง = แดง+น้ำเงิน · ชิดนิ้ว = ม่วง · ผลักเพื่อปล่อย</p>
+<h1>🔮 จอมเวทวาดอากาศ</h1>
+<div>
+  <button id="start">📷 เปิดกล้อง</button>
+  <button id="openBook">📖 คู่มือ</button>
+  <button id="reset">✖ ยกเลิกเวท</button>
+</div>
+<div id="status">ใช้เมาส์หรือนิ้ววาดบนจอเพื่อซ้อมได้ หรือเปิดกล้อง</div>
 <canvas id="view" width="640" height="480"></canvas>
 <video id="cam" playsinline muted style="display:none"></video>
+
+<div id="book">
+  <button id="closeBook">✔ เข้าเล่น</button>
+  <div>
+    <button class="tab" data-t="how">วิธีเล่น</button>
+    <button class="tab" data-t="el">ธาตุ (8)</button>
+    <button class="tab" data-t="form">ท่าโจมตี (8)</button>
+  </div>
+  <div id="page"></div>
+</div>
 
 <script type="module">
 const CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
 const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+const $ = id => document.getElementById(id);
+const canvas = $("view"), ctx = canvas.getContext("2d"), video = $("cam"), statusEl = $("status");
+const TAU = Math.PI*2;
+const rand = (a=1,b=-a) => b + Math.random()*(a-b);
 
-const btn = document.getElementById("start");
-const statusEl = document.getElementById("status");
-const video = document.getElementById("cam");
-const canvas = document.getElementById("view");
-const ctx = canvas.getContext("2d");
+// ---------- shapes (used for both recognition and the manual) ----------
+const poly = (n,start) => Array.from({length:n+1},(_,i)=>[Math.cos(start+i*TAU/n), Math.sin(start+i*TAU/n)]);
+const curve = (f,n=80) => Array.from({length:n+1},(_,i)=>f(i/n));
+const CIRCLE = curve(t=>[Math.cos(t*TAU-TAU/4), Math.sin(t*TAU-TAU/4)]);
+const SPIRAL = curve(t=>[Math.cos(t*TAU*2.5)*t, Math.sin(t*TAU*2.5)*t]);
+const STAR = [0,2,4,1,3,0].map(i=>[Math.cos(-TAU/4+i*TAU/5), Math.sin(-TAU/4+i*TAU/5)]);
 
-const LINES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
-  [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+const ELEMENTS = [
+  {id:"fire",  name:"ไฟ",     icon:"🔥", shape:"สามเหลี่ยม",     path:poly(3,-TAU/4), c:["#fff1a8","#ff8a00","#ff2d00"], solid:"tetra"},
+  {id:"water", name:"น้ำ",     icon:"💧", shape:"วงกลม",         path:CIRCLE,         c:["#d5f4ff","#27a8ff","#0047d6"], solid:"ico"},
+  {id:"earth", name:"ดิน",     icon:"🪨", shape:"สี่เหลี่ยม",       path:poly(4,-TAU*3/8),c:["#f0d9a8","#b07a35","#6b4320"], solid:"cube"},
+  {id:"ice",   name:"น้ำแข็ง", icon:"❄️", shape:"สามเหลี่ยมคว่ำ",  path:poly(3,TAU/4),  c:["#ffffff","#9ff2ff","#3ac4e0"], solid:"octa"},
+  {id:"bolt",  name:"สายฟ้า",  icon:"⚡", shape:"ตัว Z",          path:[[-1,-1],[1,-1],[-1,1],[1,1]], c:["#ffffff","#ffe93b","#b69cff"], solid:"tetra"},
+  {id:"wind",  name:"ลม",      icon:"🌪️", shape:"ก้นหอย",        path:SPIRAL,         c:["#eafff4","#6dffb8","#1fbf8f"], solid:"ico"},
+  {id:"light", name:"แสง",     icon:"✨", shape:"ดาว 5 แฉก",     path:STAR,           c:["#ffffff","#fff3a0","#ffc93b"], solid:"octa"},
+  {id:"dark",  name:"ความมืด", icon:"🌑", shape:"เลข 8 นอน (∞)", path:curve(t=>[Math.sin(t*TAU), Math.sin(t*TAU*2)*.45]), c:["#e3c2ff","#a13bff","#4a0a8f"], solid:"cube"},
+];
+const FORMS = [
+  {id:"shot",   name:"ลูกพุ่ง",    shape:"หัวลูกศร >",  path:[[-.6,-1],[.6,0],[-.6,1]], tip:"ลูกพลังพุ่งทะลุจอ"},
+  {id:"wave",   name:"คลื่นกวาด",  shape:"ขีดแนวนอน —", path:[[-1,0],[1,0]],            tip:"กำแพงพลังซัดเข้าใส่"},
+  {id:"rain",   name:"ฝนอุกกาบาต", shape:"ขีดแนวตั้ง |", path:[[0,-1],[0,1]],            tip:"ถล่มลงมาจากฟ้า"},
+  {id:"spike",  name:"หนามพิฆาต",  shape:"ภูเขา ^",     path:[[-1,.6],[0,-.6],[1,.6]],   tip:"พุ่งขึ้นจากพื้น"},
+  {id:"beam",   name:"ลำแสงทำลาย", shape:"ตัว V",       path:[[-1,-.8],[0,.8],[1,-.8]],  tip:"ยิงลำแสงต่อเนื่อง"},
+  {id:"shield", name:"โดมป้องกัน", shape:"วงกลม O",     path:CIRCLE,                     tip:"เกราะทรงกลมรอบตัว"},
+  {id:"storm",  name:"พายุหมุน",   shape:"ก้นหอย",      path:SPIRAL,                     tip:"ทอร์นาโดธาตุ"},
+  {id:"nova",   name:"ระเบิดโนวา", shape:"ดาว 5 แฉก",   path:STAR,                       tip:"ท่าไม้ตาย ระเบิดรอบทิศ"},
+];
 
-const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
-
-// ---------- effects ----------
-let parts = [], shots = [], rings = [], shake = 0, blow = 0, analyser, wave;
-const hands = {};
-const COL = { fire:["#fff3b0","#ff9d00","#ff3d00"], red:["#ffd0d0","#ff2b2b","#a00000"],
-  blue:["#d0f0ff","#2b9dff","#0030c0"], purple:["#f3d0ff","#b13bff","#4b0099"] };
-const pick = a => a[Math.random()*a.length|0];
-
-function add(x,y,vx,vy,r,color,life){ if (parts.length < 700) parts.push({x,y,vx,vy,r,color,life,max:life}); }
-function flame(x,y,size){
-  for (let i=0;i<5;i++) add(x+(Math.random()-.5)*size, y, (Math.random()-.5)*40, -60-Math.random()*130,
-    size*(.2+Math.random()*.35), pick(COL.fire), .3+Math.random()*.35);
+// ---------- recognizer: compare point clouds, so start point and direction don't matter ----------
+function resample(pts,n=64){
+  const len = pts.slice(1).reduce((s,p,i)=>s+Math.hypot(p[0]-pts[i][0],p[1]-pts[i][1]),0);
+  const out=[pts[0]]; let need=len/(n-1), prev=pts[0];
+  for (let i=1;i<pts.length;i++){
+    const cur=pts[i]; let d=Math.hypot(cur[0]-prev[0],cur[1]-prev[1]);
+    while (d>=need && need>0){
+      const k=need/d; prev=[prev[0]+(cur[0]-prev[0])*k, prev[1]+(cur[1]-prev[1])*k];
+      out.push(prev); d-=need; need=len/(n-1);
+    }
+    need-=d; prev=cur;
+  }
+  while (out.length<n) out.push(pts.at(-1));
+  return out;
 }
-function glow(x,y,r,c){
-  const g = ctx.createRadialGradient(x,y,0,x,y,r*2);
-  g.addColorStop(0,"#fff"); g.addColorStop(.25,c[0]); g.addColorStop(.5,c[1]); g.addColorStop(1,"rgba(0,0,0,0)");
-  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x,y,r*2,0,7); ctx.fill();
+function normalize(pts){
+  const r=resample(pts), xs=r.map(p=>p[0]), ys=r.map(p=>p[1]);
+  const x0=Math.min(...xs), x1=Math.max(...xs), y0=Math.min(...ys), y1=Math.max(...ys);
+  const s=Math.max(x1-x0,y1-y0)||1;
+  return r.map(p=>[(p[0]-(x0+x1)/2)/s, (p[1]-(y0+y1)/2)/s]);
 }
-function orb(x,y,r,c){
-  glow(x,y,r*(1+Math.random()*.08),c);
-  const a = Math.random()*7;
-  add(x+Math.cos(a)*r*1.8, y+Math.sin(a)*r*1.8, -Math.cos(a)*r*3, -Math.sin(a)*r*3, 3, c[1], .35);
-  ctx.strokeStyle = c[0]; ctx.lineWidth = 2; ctx.beginPath();
-  ctx.arc(x,y,r*1.3,a,a+2); ctx.stroke();
+const cloud = (a,b) => a.reduce((s,p)=>s+Math.min(...b.map(q=>Math.hypot(p[0]-q[0],p[1]-q[1]))),0)/a.length;
+function recognize(pts,list){
+  const a=normalize(pts);
+  let best=null, score=1e9;
+  for (const item of list){
+    const b=item.norm ||= normalize(item.path);
+    const d=(cloud(a,b)+cloud(b,a))/2;
+    if (d<score){ score=d; best=item; }
+  }
+  if (score>=.085) return null;
+  // circle and square look alike as point clouds: tell them apart by how much of their box they fill
+  if (best.id==="water" || best.id==="earth") return list.find(i=>i.id===(boxFill(a)>.875 ? "earth" : "water"));
+  return best;
 }
-function burst(x,y,c,speed){
-  for (let i=0;i<120;i++){ const a=Math.random()*7, v=speed*(.3+Math.random());
-    add(x,y,Math.cos(a)*v,Math.sin(a)*v,3+Math.random()*9,pick(c),.4+Math.random()*.5); }
-}
-function launch(type,x,y,r){
-  shots.push({type,x,y,r,t:0});
-  shake = type==="purple" ? 24 : 14;
-  if (type==="red") { burst(x,y,COL.red,600); rings.push({x,y,t:0,c:COL.red[1],dir:1}); }
-  if (type==="blue") rings.push({x,y,t:0,c:COL.blue[1],dir:-1});
+function boxFill(pts){
+  const area=Math.abs(pts.reduce((s,p,i)=>{ const q=pts[(i+1)%pts.length]; return s+p[0]*q[1]-q[0]*p[1]; },0))/2;
+  let box=Infinity;   // smallest rectangle over all tilts
+  for (let t=0;t<90;t+=3){
+    const c=Math.cos(t*Math.PI/180), n=Math.sin(t*Math.PI/180);
+    const xs=pts.map(p=>p[0]*c+p[1]*n), ys=pts.map(p=>p[1]*c-p[0]*n);
+    box=Math.min(box,(Math.max(...xs)-Math.min(...xs))*(Math.max(...ys)-Math.min(...ys)));
+  }
+  return area/box;
 }
 
-// ---------- gestures ----------
-const d2 = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
-function palmFlat(p){
-  const a = {x:p[5].x-p[0].x, y:p[5].y-p[0].y, z:p[5].z-p[0].z};
-  const b = {x:p[17].x-p[0].x, y:p[17].y-p[0].y, z:p[17].z-p[0].z};
-  const n = [a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x];
-  return Math.abs(n[1]) / (Math.hypot(...n)||1) > .6;
+// ---------- 3D engine ----------
+let parts=[], solids=[], rings=[], beams=[], shake=0, flash=0, flashColor="#fff";
+const W=()=>canvas.width, H=()=>canvas.height, U=()=>Math.min(W(),H())/480;
+// world: origin = screen centre, +z goes away from the viewer
+function project(x,y,z){ const k=520/Math.max(60,520+z); return [W()/2+x*U()*k, H()/2+y*U()*k, k*U()]; }
+const rotate=(x,y,z,a,b)=>{ const x1=x*Math.cos(a)-z*Math.sin(a), z1=x*Math.sin(a)+z*Math.cos(a);
+  return [x1, y*Math.cos(b)-z1*Math.sin(b), y*Math.sin(b)+z1*Math.cos(b)]; };
+
+const PHI=1.618;
+const MESH={
+  tetra:[[1,1,1],[-1,-1,1],[-1,1,-1],[1,-1,-1]],
+  cube:[-1,1].flatMap(x=>[-1,1].flatMap(y=>[-1,1].map(z=>[x,y,z]))),
+  octa:[[1,0,0],[-1,0,0],[0,1.6,0],[0,-1.6,0],[0,0,1],[0,0,-1]],
+  ico:[-1,1].flatMap(a=>[-PHI,PHI].flatMap(b=>[[0,a,b],[a,b,0],[b,0,a]])).map(v=>v.map(n=>n*.7)),
+};
+const EDGES={};
+for (const [k,v] of Object.entries(MESH)){
+  const d=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+  const near=Math.min(...v.slice(1).map(b=>d(v[0],b)));
+  const limit=near*(k==="octa"?1.5:1.05);
+  EDGES[k]=[];
+  v.forEach((a,i)=>v.forEach((b,j)=>{ if (j>i && d(a,b)<=limit) EDGES[k].push([i,j]); }));
 }
 
-// bend angle in degrees between bone a-b and bone c-d (0 = straight)
+function particle(o){ if (parts.length<1400) parts.push({x:0,y:0,z:0,vx:0,vy:0,vz:0,r:5,t:0,life:.6,...o}); }
+function solid(el,o){ solids.push({el,x:0,y:0,z:0,vx:0,vy:0,vz:0,size:30,t:0,life:1.2,delay:0,a:rand(3),b:rand(3),trail:true,...o}); }
+function sparks(el,x,y,z,n,speed,life=.7){
+  for (let i=0;i<n;i++){ const a=rand(Math.PI), b=Math.acos(rand(1)), v=speed*(.3+Math.random());
+    particle({x,y,z,vx:Math.sin(b)*Math.cos(a)*v, vy:Math.cos(b)*v, vz:Math.sin(b)*Math.sin(a)*v,
+      r:rand(8,2), c:el.c[Math.random()*3|0], life:life*rand(1.3,.6)}); }
+}
+const boom=(color,power)=>{ shake=power; flash=.22; flashColor=color; };
+
+// ---------- the 8 attack forms ----------
+function cast(el,form){
+  const c=el.c;
+  if (form.id==="shot"){ solid(el,{y:80,z:-150,vz:750,vy:-70,size:55,life:1.6}); boom(c[1],10); }
+  if (form.id==="wave"){
+    for (let i=-6;i<=6;i++) solid(el,{x:i*55,y:90,z:500,vz:-520,size:28,life:1.6,delay:Math.abs(i)*.03});
+    boom(c[1],14);
+  }
+  if (form.id==="rain")
+    for (let i=0;i<28;i++) solid(el,{x:rand(340),y:-420,z:rand(350,-80),vy:rand(800,550),vx:-90,size:rand(34,14),delay:i*.07,floor:200});
+  if (form.id==="spike"){
+    for (let i=0;i<22;i++) solid(el,{x:rand(300),y:300,z:rand(350,-80),vy:-rand(1100,700),size:rand(28,14),delay:i*.03,drag:3,stretch:3,life:1.3});
+    boom(c[2],18);
+  }
+  if (form.id==="beam"){ beams.push({el,t:0,life:1.8}); boom(c[0],12); }
+  if (form.id==="shield"){
+    for (let i=0;i<260;i++){ const y=1-i/130, q=Math.sqrt(Math.max(0,1-y*y)), a=i*2.4;
+      particle({orbit:{a,y:y*190,rad:q*190,w:1.6}, c:c[i%3], life:3}); }
+    rings.push({el,y:190,rad:190,grow:0,t:0,life:3},{el,y:0,rad:190,grow:0,t:0,life:3});
+  }
+  if (form.id==="storm"){
+    for (let i=0;i<500;i++){ const h=Math.random();
+      particle({orbit:{a:rand(Math.PI),y:220-h*440,rad:30+h*h*220,w:rand(9,5)}, r:rand(7,3), c:c[i%3], life:rand(3,2)}); }
+    for (let i=0;i<10;i++) solid(el,{orbit:{a:i,y:180-i*40,rad:40+i*18,w:5},size:18,life:2.6,trail:false});
+    boom(c[1],8);
+  }
+  if (form.id==="nova"){
+    sparks(el,0,0,0,500,620,1.2);
+    for (let i=0;i<30;i++){ const a=i*TAU/15; solid(el,{vx:Math.cos(a)*420,vy:Math.sin(a)*420,vz:rand(400),size:24,life:1.1}); }
+    for (let i=0;i<4;i++) rings.push({el,y:0,rad:10,grow:700-i*110,t:0,life:1.1});
+    boom(c[0],32);
+  }
+}
+
+// ---------- game state ----------
+let element=null, stroke=[], message=null, lastMove=0, lastPen=0, openSince=0, pointer=false;
+const say=(text,color="#fff")=>{ message={text,color,t:0}; statusEl.textContent=text; };
+function finishStroke(){
+  const pts=stroke; stroke=[];
+  if (pts.length<2) return;
+  const xs=pts.map(p=>p[0]), ys=pts.map(p=>p[1]);
+  if (Math.max(Math.max(...xs)-Math.min(...xs), Math.max(...ys)-Math.min(...ys)) < 60*U()) return;
+  const found=recognize(pts, element?FORMS:ELEMENTS);
+  if (!found) return say("อ่านรูปไม่ออก ลองวาดใหม่", element?.c[1]);
+  if (!element){
+    element=found; say(`${found.icon} ธาตุ${found.name}! วาดท่าโจมตีในวงเวท`, found.c[1]); sparks(found,0,0,0,120,300);
+  } else {
+    say(`${element.icon} ${found.name}ธาตุ${element.name}!`, element.c[0]); cast(element,found); element=null;
+  }
+}
+function penMove(x,y){
+  const last=stroke.at(-1);
+  if (!last || Math.hypot(x-last[0],y-last[1])>5*U()){ stroke.push([x,y]); lastMove=performance.now(); }
+}
+function reset(){ element=null; stroke=[]; say("ยกเลิกเวทแล้ว"); }
+$("reset").onclick=reset;
+
+// mouse / touch practice
+const at=e=>{ const r=canvas.getBoundingClientRect(); return [(e.clientX-r.left)*W()/r.width, (e.clientY-r.top)*H()/r.height]; };
+canvas.onpointerdown=e=>{ pointer=true; stroke=[]; canvas.setPointerCapture(e.pointerId); penMove(...at(e)); };
+canvas.onpointermove=e=>{ if (pointer) penMove(...at(e)); };
+canvas.onpointerup=canvas.onpointercancel=()=>{ pointer=false; finishStroke(); };
+
+// ---------- hand tracking ----------
+const LINES=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+let hand=null, tip=null, up=[], waitLift=false;
 function bend(p,a,b,c,d){
-  const u=[p[b].x-p[a].x, p[b].y-p[a].y, p[b].z-p[a].z], v=[p[d].x-p[c].x, p[d].y-p[c].y, p[d].z-p[c].z];
+  const u=[p[b].x-p[a].x,p[b].y-p[a].y,p[b].z-p[a].z], v=[p[d].x-p[c].x,p[d].y-p[c].y,p[d].z-p[c].z];
   const cos=(u[0]*v[0]+u[1]*v[1]+u[2]*v[2])/(Math.hypot(...u)*Math.hypot(...v)||1);
   return Math.acos(Math.max(-1,Math.min(1,cos)))*180/Math.PI;
 }
-function fingerStates(p, prev, palm){
-  // two thresholds: a finger only changes state when clearly straight or clearly bent
-  const up = [5,9,13,17].map((m,i) => {
-    const total = bend(p,0,m,m,m+1) + bend(p,m,m+1,m+1,m+3);
-    return prev[i+1] ? total < 115 : total < 80;
-  });
-  const out = dist(p[4],p[5])/palm, curl = bend(p,1,2,2,3) + bend(p,2,3,3,4);
-  const thumb = prev[0] ? out > .5 && curl < 85 : out > .65 && curl < 60;
-  return [thumb, ...up];
+function analyse(result,now){
+  const lm=result.landmarks[0];
+  if (!lm){
+    hand=tip=null; openSince=now;
+    if (stroke.length && !pointer && now-lastPen>600) finishStroke();
+    return;
+  }
+  const p=result.worldLandmarks[0];
+  // index, middle, ring, pinky: two thresholds to stop flicker
+  up=[5,9,13,17].map((m,i)=>{ const b=bend(p,0,m,m,m+1)+bend(p,m,m+1,m+1,m+3); return up[i] ? b<115 : b<80; });
+  hand=lm.map(q=>[(1-q.x)*W(), q.y*H()]);
+  if (pointer) return;
+  const [index,middle,ring,pinky]=up, pen=index && !middle && !ring && !pinky;
+  if (!pen) waitLift=false;
+  if (pen && !waitLift){
+    const [x,y]=hand[8];
+    tip = tip ? [tip[0]+(x-tip[0])*.6, tip[1]+(y-tip[1])*.6] : [x,y];
+    lastPen=now; penMove(...tip);
+    // holding still also finishes; then the pose must change before drawing again
+    if (stroke.length>12 && now-lastMove>900){ finishStroke(); tip=null; waitLift=true; }
+  } else if (!pen && now-lastPen>200){
+    if (stroke.length) finishStroke();
+    tip=null;
+  }
+  if (!(index && middle && ring && pinky) || !element) openSince=now;
+  else if (now-openSince>1500) reset();
 }
 
-function analyse(result, now){
-  const seen = new Set();
-  result.landmarks.forEach((lm,i) => {
-    let key = result.handedness[i][0].categoryName;
-    if (seen.has(key)) key += i;
-    seen.add(key);
-    const h = hands[key] ||= { hist:[], fireUntil:0, pinchAt:0, thumbAt:0, cool:0, purple:false };
-    const w = canvas.width, ht = canvas.height;
-    const raw = lm.map(q => ({ x:(1-q.x)*w, y:q.y*ht }));
-    h.pts = h.pts ? raw.map((q,j) => {
-      const o=h.pts[j], k=Math.min(1,.4+d2(o,q)/40);
-      return { x:o.x+(q.x-o.x)*k, y:o.y+(q.y-o.y)*k };
-    }) : raw;
-    const p = result.worldLandmarks[i];
-    const palm = dist(p[0],p[9]) || .08;
-    h.up = fingerStates(p, h.up || [], palm);
-    const ext = h.up.slice(1);
-    const n = ext.filter(Boolean).length;
+// ---------- drawing ----------
+function line(pts){ ctx.beginPath(); pts.forEach((p,i)=> i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1])); ctx.stroke(); }
+function magicCircle(now){
+  const a=now/900, R=190;
+  const ring=(pts,r,spin,w,dy=0)=>{ ctx.lineWidth=w; line(pts.map(([x,y])=>{
+    const q=rotate(r*(x*Math.cos(spin)-y*Math.sin(spin)), r*(x*Math.sin(spin)+y*Math.cos(spin)), 0, Math.sin(a*.7)*.25, Math.sin(a*.5)*.25);
+    return project(q[0],q[1]+dy,q[2]); })); };
+  ctx.strokeStyle=element.c[1]; ctx.shadowColor=element.c[1]; ctx.shadowBlur=18;
+  ring(CIRCLE,R,0,4); ring(CIRCLE,R*.88,0,1.5);
+  ring(poly(3,0),R*.88,a,2); ring(poly(3,TAU/6),R*.88,a,2);
+  ring(element.path,22,0,3,-R-26);
+  ctx.shadowBlur=0;
+}
+function glow(x,y,r,inner,mid){
+  const g=ctx.createRadialGradient(x,y,0,x,y,r);
+  g.addColorStop(0,inner); g.addColorStop(.4,mid); g.addColorStop(1,"rgba(0,0,0,0)");
+  ctx.fillStyle=g; ctx.beginPath(); ctx.arc(x,y,r,0,TAU); ctx.fill();
+}
+function drawSolid(s){
+  const k=s.stretch||1;
+  const v=MESH[s.el.solid].map(([x,y,z])=>{ const q=rotate(x,y,z,s.a,k>1?0:s.b); return project(s.x+q[0]*s.size, s.y+q[1]*s.size*k, s.z+q[2]*s.size); });
+  const [cx,cy,sc]=project(s.x,s.y,s.z), r=Math.max(1,s.size*sc*2.2), alpha=ctx.globalAlpha;
+  ctx.globalAlpha=alpha*.6; glow(cx,cy,r,s.el.c[1],s.el.c[2]); ctx.globalAlpha=alpha;
+  ctx.strokeStyle=s.el.c[0]; ctx.lineWidth=Math.max(1,2.5*sc);
+  for (const [i,j] of EDGES[s.el.solid]) line([v[i],v[j]]);
+  if (s.el.id==="bolt" && Math.random()<.4) line([[cx,cy],[cx+rand(r),cy+rand(r)],[cx+rand(r*1.6),cy+rand(r*1.6)]]);
+}
+function orbit(o,obj,dt){ o.a+=o.w*dt; obj.x=Math.cos(o.a)*o.rad; obj.z=Math.sin(o.a)*o.rad; obj.y=o.y; }
 
-    // snap: thumb + middle touch, then middle flicks down
-    const touch = dist(p[4],p[12])/palm;
-    if (touch < .35 && !ext[1]) h.pinchAt = now;
-    else if (h.pinchAt && now-h.pinchAt < 350 && touch > .6 && !ext[1]) { h.thumbAt = now; h.pinchAt = 0; }
-    // put out: fold thumb or blow
-    if (h.thumbAt && now-h.thumbAt > 700 && (dist(p[4],p[17])/palm < .85 || blow > 4)) {
-      h.thumbAt = 0; burst(h.pts[4].x, h.pts[4].y, ["#aaa","#777"], 120);
-    }
-
-    let mode = null;
-    if (h.thumbAt) mode = "thumb";
-    else if (n === 4) { if (palmFlat(p)) h.fireUntil = now+4000; if (now < h.fireUntil) mode = "fire"; }
-    else if (ext[0] && ext[1] && !ext[2] && !ext[3]) {
-      if (dist(p[8],p[12])/palm < .32) h.purple = true;
-      else if (dist(p[8],p[12])/palm > .6) h.purple = false;
-      mode = h.purple ? "purple" : "duo";
-    }
-    else if (ext[0] && n === 1) mode = "red";
-    if (mode !== "purple" && mode !== "duo") h.purple = false;
-
-    // push: hand grows quickly on screen (or index points at camera)
-    if (mode !== h.cand) { h.cand = mode; h.count = 0; }
-    if (++h.count < 3 && mode !== "thumb") mode = h.mode || null;
-    if (mode !== h.mode) h.hist = [];
-    h.mode = mode;
-    const size = d2(raw[0],raw[9]) + d2(raw[5],raw[17]);
-    h.hist = h.hist.filter(e => now-e.t < 400); h.hist.push({t:now,size});
-    let push = size > Math.min(...h.hist.map(e=>e.size))*1.28;
-    if (mode === "red") {
-      const l = dist(p[8],p[5]) || 1;
-      push ||= (p[8].z-p[5].z)/l < -.8;
-    }
-    if (push && now > h.cool && mode && mode !== "thumb") {
-      const c = h.pts, mid = (a,b) => ({ x:(c[a].x+c[b].x)/2, y:(c[a].y+c[b].y)/2 });
-      if (mode === "fire") { const m=mid(0,9); launch("fire",m.x,m.y,45); h.fireUntil=0; }
-      if (mode === "red") launch("red",c[8].x,c[8].y-35,30);
-      if (mode === "duo") { launch("red",c[8].x,c[8].y-30,24); launch("blue",c[12].x,c[12].y-30,24); }
-      if (mode === "purple") { const m=mid(8,12); launch("purple",m.x,m.y-45,55); h.purple=false; }
-      h.cool = now+1200; h.hist = [];
-    }
-    h.label = { thumb:"ไฟนิ้วโป้ง", fire:"พลังไฟ", red:"บอลแดง", duo:"แดง + น้ำเงิน", purple:"บอลม่วง" }[mode] || "";
+function effects(dt){
+  ctx.globalCompositeOperation="lighter";
+  solids=solids.filter(s=>{
+    if (s.delay>0){ s.delay-=dt; return true; }
+    s.t+=dt; s.a+=dt*4; s.b+=dt*3;
+    if (s.drag) s.vy*=Math.exp(-s.drag*dt);
+    s.x+=s.vx*dt; s.y+=s.vy*dt; s.z+=s.vz*dt;
+    if (s.orbit) orbit(s.orbit,s,dt);
+    if (s.trail) particle({x:s.x+rand(s.size*.5),y:s.y+rand(s.size*.5),z:s.z,r:s.size*.3,c:s.el.c[1+(Math.random()*2|0)],life:.35,vy:s.el.id==="fire"?-90:0});
+    if (s.floor && s.y>s.floor){ sparks(s.el,s.x,s.y,s.z,18,220,.5); shake=Math.max(shake,8); return false; }
+    ctx.globalAlpha=Math.max(0,Math.min(1,(s.life-s.t)*3)); drawSolid(s); ctx.globalAlpha=1;
+    return s.t<s.life;
   });
-  for (const k in hands) if (!seen.has(k)) delete hands[k];
-  statusEl.textContent = Object.values(hands).map(h=>h.label).filter(Boolean).join(" | ") || (seen.size ? "เห็นมือแล้ว" : "ไม่พบมือ");
+  beams=beams.filter(b=>{
+    b.t+=dt;
+    const power=Math.max(0,Math.min(1,b.t*5,(b.life-b.t)*3));
+    for (let z=-100;z<900;z+=70){
+      const [x,y,k]=project(Math.sin(z/90-b.t*20)*8, 90-z*.1, z);
+      glow(x,y,Math.max(1,(70+rand(10))*k*power),b.el.c[0],b.el.c[1]);
+    }
+    sparks(b.el,rand(40),90+rand(40),-60,8,260,.4); shake=Math.max(shake,6);
+    return b.t<b.life;
+  });
+  rings=rings.filter(r=>{
+    r.t+=dt; r.rad+=r.grow*dt;
+    ctx.globalAlpha=Math.max(0,1-r.t/r.life); ctx.strokeStyle=r.el.c[1]; ctx.lineWidth=5;
+    line(CIRCLE.map(([x,z])=>project(x*r.rad,r.y,z*r.rad))); ctx.globalAlpha=1;
+    return r.t<r.life;
+  });
+  parts=parts.filter(q=>{
+    q.t+=dt; if (q.t>=q.life) return false;
+    if (q.orbit) orbit(q.orbit,q,dt); else { q.x+=q.vx*dt; q.y+=q.vy*dt; q.z+=q.vz*dt; }
+    const [x,y,k]=project(q.x,q.y,q.z), f=1-q.t/q.life;
+    ctx.globalAlpha=f; ctx.fillStyle=q.c; ctx.beginPath(); ctx.arc(x,y,Math.max(.5,q.r*k*(.4+f*.6)),0,TAU); ctx.fill();
+    return true;
+  });
+  ctx.globalAlpha=1; ctx.globalCompositeOperation="source-over";
 }
 
-function render(now, dt){
-  const w = canvas.width, h = canvas.height;
+let prevTime=0, lastVideo=-1, landmarker=null;
+function frame(now){
+  const dt=Math.max(0,Math.min(.05,(now-prevTime)/1000)); prevTime=now;
+  if (landmarker && video.currentTime!==lastVideo){ lastVideo=video.currentTime; analyse(landmarker.detectForVideo(video,now),now); }
   ctx.save();
-  if (shake > .5) ctx.translate((Math.random()-.5)*shake, (Math.random()-.5)*shake);
-  shake *= .9;
-  ctx.save(); ctx.translate(w,0); ctx.scale(-1,1); ctx.drawImage(video,0,0,w,h); ctx.restore();
-
-  for (const hd of Object.values(hands)) {
-    const c = hd.pts, xs = c.map(q=>q.x), ys = c.map(q=>q.y);
-    ctx.strokeStyle = "rgba(0,255,200,.6)"; ctx.lineWidth = 2;
-    LINES.forEach(([a,b]) => { ctx.beginPath(); ctx.moveTo(c[a].x,c[a].y); ctx.lineTo(c[b].x,c[b].y); ctx.stroke(); });
-    ctx.strokeRect(Math.min(...xs)-15, Math.min(...ys)-15, Math.max(...xs)-Math.min(...xs)+30, Math.max(...ys)-Math.min(...ys)+30);
-
-    ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
-    ["โป้ง","ชี้","กลาง","นาง","ก้อย"].forEach((name,i) => {
-      const t = c[4+i*4], tw = ctx.measureText(name).width+8;
-      ctx.fillStyle = hd.up[i] ? "#22c55e" : "#ef4444";
-      ctx.fillRect(t.x-tw/2, t.y-26, tw, 18);
-      ctx.fillStyle = "#000"; ctx.fillText(name, t.x, t.y-12);
-    });
-    ctx.textAlign = "start";
-
-    ctx.globalCompositeOperation = "lighter";
-    const s = d2(c[0],c[9]);
-    if (hd.mode === "thumb") flame(c[4].x, c[4].y-6, Math.max(14,s*.25));
-    if (hd.mode === "fire") flame((c[0].x+c[9].x)/2, (c[0].y+c[9].y)/2, s*.9);
-    if (hd.mode === "red") orb(c[8].x, c[8].y-35, s*.25, COL.red);
-    if (hd.mode === "duo") { orb(c[8].x, c[8].y-28, s*.18, COL.red); orb(c[12].x, c[12].y-28, s*.18, COL.blue); }
-    if (hd.mode === "purple") orb((c[8].x+c[12].x)/2, (c[8].y+c[12].y)/2-45, s*.45, COL.purple);
-    ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle="#0b0916"; ctx.fillRect(0,0,W(),H());
+  if (shake>.5) ctx.translate(rand(shake/2),rand(shake/2));
+  shake*=Math.exp(-6*dt);
+  if (landmarker){
+    ctx.save(); ctx.translate(W(),0); ctx.scale(-1,1); ctx.drawImage(video,0,0,W(),H()); ctx.restore();
+    ctx.fillStyle="rgba(10,5,30,.3)"; ctx.fillRect(0,0,W(),H());
   }
-
-  ctx.globalCompositeOperation = "lighter";
-  shots = shots.filter(q => (q.t += dt) < 1);
-  for (const q of shots) {
-    const x = q.x+(w/2-q.x)*q.t, y = q.y+(h/2-q.y)*q.t, r = q.r*(1+q.t*(q.type==="purple"?7:4));
-    ctx.globalAlpha = 1-q.t*q.t;
-    glow(x, y, q.type==="blue" ? q.r*(2-q.t) : r, COL[q.type]);
-    ctx.globalAlpha = 1;
-    if (q.type === "fire") flame(x, y, r);
-    else if (q.type === "blue") for (let i=0;i<6;i++){ const a=Math.random()*7;   // pull in
-      add(x+Math.cos(a)*220, y+Math.sin(a)*220, -Math.cos(a)*420, -Math.sin(a)*420, 4, pick(COL.blue), .5); }
-    else for (let i=0;i<5;i++) add(x+(Math.random()-.5)*r*2, y+(Math.random()-.5)*r*2, 0, 0, 5, pick(COL[q.type]), .4);
+  if (element) magicCircle(now);
+  effects(dt);
+  if (hand){
+    ctx.strokeStyle="rgba(150,220,255,.5)"; ctx.lineWidth=2; LINES.forEach(([a,b])=>line([hand[a],hand[b]]));
+    const xs=hand.map(p=>p[0]), ys=hand.map(p=>p[1]);
+    ctx.strokeRect(Math.min(...xs)-15,Math.min(...ys)-15,Math.max(...xs)-Math.min(...xs)+30,Math.max(...ys)-Math.min(...ys)+30);
+    ctx.font="bold 12px system-ui"; ctx.fillStyle="#fff"; ctx.textAlign="center";
+    ["โป้ง","ชี้","กลาง","นาง","ก้อย"].forEach((n,i)=>ctx.fillText(n,hand[4+i*4][0],hand[4+i*4][1]-10));
   }
-  rings = rings.filter(q => (q.t += dt) < .6);
-  for (const q of rings) {
-    ctx.globalAlpha = 1-q.t/.6; ctx.strokeStyle = q.c; ctx.lineWidth = 12;
-    ctx.beginPath(); ctx.arc(q.x, q.y, (q.dir>0 ? q.t : .6-q.t)*700, 0, 7); ctx.stroke();
+  if (stroke.length){
+    ctx.strokeStyle=element?element.c[0]:"#fff"; ctx.shadowColor=element?element.c[1]:"#8b6cff";
+    ctx.shadowBlur=20; ctx.lineWidth=7; ctx.lineCap=ctx.lineJoin="round"; line(stroke); ctx.shadowBlur=0;
   }
-  parts = parts.filter(q => (q.life -= dt) > 0);
-  for (const q of parts) {
-    q.x += q.vx*dt; q.y += q.vy*dt;
-    ctx.globalAlpha = q.life/q.max; ctx.fillStyle = q.color;
-    ctx.beginPath(); ctx.arc(q.x, q.y, q.r*(.4+.6*q.life/q.max), 0, 7); ctx.fill();
+  if (flash>.01){ ctx.globalAlpha=flash; ctx.fillStyle=flashColor; ctx.fillRect(0,0,W(),H()); ctx.globalAlpha=1; flash*=Math.exp(-8*dt); }
+  if (message && (message.t+=dt)<2.5){
+    ctx.textAlign="center"; ctx.font=`bold ${Math.round(24*U())}px system-ui`; ctx.lineWidth=5; ctx.strokeStyle="#000";
+    ctx.strokeText(message.text,W()/2,H()-24,W()-20); ctx.fillStyle=message.color; ctx.fillText(message.text,W()/2,H()-24,W()-20);
   }
-  ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
   ctx.restore();
+  requestAnimationFrame(frame);
 }
+requestAnimationFrame(frame);
 
-// ---------- blow detection (optional microphone) ----------
-async function initMic(){
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio:{ noiseSuppression:false, echoCancellation:false, autoGainControl:false } });
-    const ac = new AudioContext(); await ac.resume();
-    analyser = ac.createAnalyser(); analyser.fftSize = 1024;
-    ac.createMediaStreamSource(stream).connect(analyser);
-    wave = new Uint8Array(analyser.fftSize);
-  } catch { analyser = null; }
+// ---------- manual ----------
+const book=$("book"), page=$("page");
+let demos=[];
+const HOW=`<ol class="how">
+<li>📷 กด <b>เปิดกล้อง</b> แล้วยกมือ <b>ข้างเดียว</b> ให้เห็นทั้งมือ</li>
+<li>☝️ <b>ชูนิ้วชี้นิ้วเดียว</b> = ปากกาเวท ลากในอากาศเป็น <b>เส้นเดียวต่อเนื่อง</b></li>
+<li>✊ วาดเสร็จให้ <b>กำมือ</b> (หรือค้างนิ้วนิ่ง ๆ 1 วินาที)</li>
+<li>🔮 รูปแรกคือ <b>ธาตุ</b> แล้ววงเวทจะปรากฏกลางจอ</li>
+<li>⚔️ รูปที่สองคือ <b>ท่าโจมตี</b> วาดในวงเวท แล้วกำมือเพื่อปล่อย</li>
+<li>✋ แบมือค้าง 1.5 วินาที = ยกเลิกธาตุ</li>
+</ol><p>ตัวอย่าง: วาด △ แล้ววาด | = ฝนอุกกาบาตไฟ 🔥<br>8 ธาตุ × 8 ท่า = <b>64 สกิล</b></p>`;
+function openTab(t){
+  demos=[];
+  document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("on",b.dataset.t===t));
+  if (t==="how"){ page.innerHTML=HOW; return; }
+  page.innerHTML=`<p>จุดเขียว = จุดเริ่มที่แนะนำ · แตะการ์ดเพื่อลองดูเอฟเฟกต์</p><div class="grid"></div>`;
+  (t==="el"?ELEMENTS:FORMS).forEach(item=>{
+    const card=document.createElement("div"); card.className="card";
+    card.innerHTML=`<canvas width="140" height="140"></canvas><b>${item.icon||"⚔️"} ${item.name}</b><small>${item.shape}</small><small>${item.tip||""}</small>`;
+    card.onclick=()=>{
+      book.hidden=true; stroke=[];
+      if (t==="el"){ element=item; say(`${item.icon} ธาตุ${item.name} ลองวาดท่าโจมตีเลย`,item.c[1]); }
+      else { const el=element||ELEMENTS[Math.random()*8|0]; element=null; say(`${el.icon} ${item.name}ธาตุ${el.name}`,el.c[0]); cast(el,item); }
+    };
+    page.lastChild.append(card);
+    demos.push({g:card.firstChild.getContext("2d"), pts:resample(item.path.map(([x,y])=>[70+x*48,70+y*48]),90), color:item.c?item.c[1]:"#c9b6ff"});
+  });
 }
-function listen(){
-  if (!analyser) return;
-  analyser.getByteTimeDomainData(wave);
-  const rms = Math.sqrt(wave.reduce((t,v) => t+((v-128)/128)**2, 0)/wave.length);
-  blow = rms > .18 ? blow+1 : 0;
+function animateDemos(now){
+  if (!book.hidden) for (const {g,pts,color} of demos){
+    const n=Math.min(pts.length-1, Math.floor((now/2600%1)*1.25*pts.length));
+    g.clearRect(0,0,140,140); g.lineCap=g.lineJoin="round";
+    const path=k=>{ g.beginPath(); pts.slice(0,k+1).forEach(([x,y],i)=>i?g.lineTo(x,y):g.moveTo(x,y)); g.stroke(); };
+    g.strokeStyle="#ffffff22"; g.lineWidth=4; path(pts.length-1);
+    g.strokeStyle=color; g.lineWidth=6; path(n);
+    g.fillStyle="#3f3"; g.beginPath(); g.arc(...pts[0],5,0,TAU); g.fill();
+    g.font="22px system-ui"; g.fillStyle="#fff"; g.fillText("☝️",pts[n][0]-10,pts[n][1]+22);
+  }
+  requestAnimationFrame(animateDemos);
 }
+requestAnimationFrame(animateDemos);
+document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>openTab(b.dataset.t));
+$("openBook").onclick=()=>{ book.hidden=false; };
+$("closeBook").onclick=()=>{ book.hidden=true; };
+openTab("how");
 
-btn.onclick = async () => {
-  btn.disabled = true;
-  try {
-    statusEl.textContent = "กำลังเปิดกล้อง...";
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error("เบราว์เซอร์นี้ไม่ให้ใช้กล้อง (ต้องเปิดผ่าน https หรือ localhost)");
-    video.srcObject = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:"user", width:{ideal:640}, height:{ideal:480}, frameRate:{ideal:30} } });
+// ---------- camera ----------
+$("start").onclick=async()=>{
+  const btn=$("start"); btn.disabled=true;
+  try{
+    statusEl.textContent="กำลังเปิดกล้อง...";
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error("ต้องเปิดผ่าน https หรือ localhost");
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:640},height:{ideal:480}}});
     await video.play();
-    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
-
-    statusEl.textContent = "กำลังโหลดโมเดล...";
-    const { HandLandmarker, FilesetResolver } = await import(CDN + "/vision_bundle.mjs");
-    const files = await FilesetResolver.forVisionTasks(CDN + "/wasm");
-    const landmarker = await HandLandmarker.createFromOptions(files, {
-      baseOptions:{ modelAssetPath: MODEL, delegate:"GPU" }, runningMode:"VIDEO", numHands:2, minHandDetectionConfidence:.6, minHandPresenceConfidence:.6, minTrackingConfidence:.6
-    });
-
-    btn.style.display = "none";
-    await initMic();
-    let last = -1, prev = performance.now();
-    (function loop(){
-      const now = performance.now(), dt = Math.min(.05,(now-prev)/1000); prev = now;
-      listen();
-      if (video.currentTime !== last) {
-        last = video.currentTime;
-        analyse(landmarker.detectForVideo(video, now), now);
-      }
-      render(now, dt);
-      requestAnimationFrame(loop);
-    })();
-  } catch (e) {
-    video.srcObject?.getTracks().forEach(t => t.stop());
-    statusEl.textContent = "เกิดข้อผิดพลาด: " + e.message;
-    btn.disabled = false;
+    statusEl.textContent="กำลังโหลดโมเดล...";
+    const {HandLandmarker,FilesetResolver}=await import(CDN+"/vision_bundle.mjs");
+    const files=await FilesetResolver.forVisionTasks(CDN+"/wasm");
+    const model=await HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate:"GPU"},runningMode:"VIDEO",numHands:1,
+      minHandDetectionConfidence:.6,minHandPresenceConfidence:.6,minTrackingConfidence:.6});
+    canvas.width=video.videoWidth; canvas.height=video.videoHeight; landmarker=model;
+    btn.hidden=true; statusEl.textContent="☝️ วาด · ✊ ส่ง · ✋ ยกเลิก";
+  }catch(e){
+    video.srcObject?.getTracks().forEach(t=>t.stop());
+    statusEl.textContent="เกิดข้อผิดพลาด: "+e.message; btn.disabled=false;
   }
 };
+
+window.__test={recognize,ELEMENTS,FORMS,cast};
 </script>
 </body>
 </html>
