@@ -228,27 +228,50 @@ function bend(p,a,b,c,d){
   const cos=(u[0]*v[0]+u[1]*v[1]+u[2]*v[2])/(Math.hypot(...u)*Math.hypot(...v)||1);
   return Math.acos(Math.max(-1,Math.min(1,cos)))*180/Math.PI;
 }
+// straightness: tip-to-knuckle distance / finger length, in 3D (1 = straight, about .4 = curled)
+const d3=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+const straight=(p,m)=>d3(p[m],p[m+3])/(d3(p[m],p[m+1])+d3(p[m+1],p[m+2])+d3(p[m+2],p[m+3])||1);
+function readPose(p,prev,wasPen){
+  const s=[5,9,13,17].map(m=>straight(p,m));
+  const up=s.map((v,i)=>v>(prev[i]?.74:.84));
+  // pen: index clearly straighter than the other fingers
+  const others=(s[1]+s[2]+s[3])/3;
+  const pen=s[0]>(wasPen?.68:.76) && s[0]-others>(wasPen?.07:.14) && !up[1];
+  return {up,pen};
+}
+// One Euro filter: steady when the finger is slow, no lag when it is fast
+function oneEuro(){
+  let x=null, dx=0, t=0;
+  const k=(cut,dt)=>1/(1+1/(TAU*cut*dt));
+  return (v,now)=>{
+    if (x===null || now-t>200){ x=v; dx=0; t=now; return x; }
+    const dt=Math.max(.001,(now-t)/1000); t=now;
+    dx+=k(1,dt)*((v-x)/dt-dx);
+    return x+=k(1.5+.02*Math.abs(dx),dt)*(v-x);
+  };
+}
+let fx=oneEuro(), fy=oneEuro(), wasPen=false, penFrames=0;
 function analyse(result,now){
   const lm=result.landmarks[0];
   if (!lm){
-    hand=tip=null; openSince=now;
+    hand=tip=null; openSince=now; wasPen=false; penFrames=0;
     if (stroke.length && !pointer && now-lastPen>600) finishStroke();
     return;
   }
   const p=result.worldLandmarks[0];
-  // index, middle, ring, pinky: two thresholds to stop flicker
-  up=[5,9,13,17].map((m,i)=>{ const b=bend(p,0,m,m,m+1)+bend(p,m,m+1,m+1,m+3); return up[i] ? b<115 : b<80; });
   hand=lm.map(q=>[(1-q.x)*W(), q.y*H()]);
+  const pose=readPose(p,up,wasPen); up=pose.up;
   if (pointer) return;
-  const [index,middle,ring,pinky]=up, pen=index && !middle && !ring && !pinky;
+  const pen=wasPen=pose.pen, [index,middle,ring,pinky]=up;
+  penFrames=pen?penFrames+1:0;
   if (!pen) waitLift=false;
-  if (pen && !waitLift){
+  if (pen && penFrames>1 && !waitLift){
     const [x,y]=hand[8];
-    tip = tip ? [tip[0]+(x-tip[0])*.6, tip[1]+(y-tip[1])*.6] : [x,y];
+    tip=[fx(x,now), fy(y,now)];
     lastPen=now; penMove(...tip);
     // holding still also finishes; then the pose must change before drawing again
     if (stroke.length>12 && now-lastMove>900){ finishStroke(); tip=null; waitLift=true; }
-  } else if (!pen && now-lastPen>200){
+  } else if (!pen && now-lastPen>300){
     if (stroke.length) finishStroke();
     tip=null;
   }
@@ -345,6 +368,10 @@ function frame(now){
     ctx.font="bold 12px system-ui"; ctx.fillStyle="#fff"; ctx.textAlign="center";
     ["โป้ง","ชี้","กลาง","นาง","ก้อย"].forEach((n,i)=>ctx.fillText(n,hand[4+i*4][0],hand[4+i*4][1]-10));
   }
+  if (tip && !waitLift){
+    ctx.fillStyle="#fff"; ctx.shadowColor="#3f8"; ctx.shadowBlur=20;
+    ctx.beginPath(); ctx.arc(tip[0],tip[1],9*U(),0,TAU); ctx.fill(); ctx.shadowBlur=0;
+  }
   if (stroke.length){
     ctx.strokeStyle=element?element.c[0]:"#fff"; ctx.shadowColor=element?element.c[1]:"#8b6cff";
     ctx.shadowBlur=20; ctx.lineWidth=7; ctx.lineCap=ctx.lineJoin="round"; line(stroke); ctx.shadowBlur=0;
@@ -411,13 +438,13 @@ $("start").onclick=async()=>{
   try{
     statusEl.textContent="กำลังเปิดกล้อง...";
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("ต้องเปิดผ่าน https หรือ localhost");
-    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:640},height:{ideal:480}}});
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:960},height:{ideal:720}}});
     await video.play();
     statusEl.textContent="กำลังโหลดโมเดล...";
     const {HandLandmarker,FilesetResolver}=await import(CDN+"/vision_bundle.mjs");
     const files=await FilesetResolver.forVisionTasks(CDN+"/wasm");
     const model=await HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate:"GPU"},runningMode:"VIDEO",numHands:1,
-      minHandDetectionConfidence:.6,minHandPresenceConfidence:.6,minTrackingConfidence:.6});
+      minHandDetectionConfidence:.5,minHandPresenceConfidence:.5,minTrackingConfidence:.5});
     canvas.width=video.videoWidth; canvas.height=video.videoHeight; landmarker=model;
     btn.hidden=true; statusEl.textContent="☝️ วาด · ✊ ส่ง · ✋ ยกเลิก";
   }catch(e){
@@ -426,7 +453,7 @@ $("start").onclick=async()=>{
   }
 };
 
-window.__test={recognize,ELEMENTS,FORMS,cast};
+window.__test={readPose,analyse,recognize,ELEMENTS,FORMS,cast};
 </script>
 </body>
 </html>
