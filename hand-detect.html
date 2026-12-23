@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ตรวจจับมือ แบ / กำ</title>
+<style>
+  body{margin:0;background:#111;color:#fff;font-family:system-ui,sans-serif;text-align:center;padding:16px}
+  canvas{width:100%;max-width:800px;border-radius:12px;background:#000}
+  button{font-size:18px;padding:12px 24px;border:0;border-radius:8px;background:#22c55e;color:#000;margin:8px}
+  #status{font-size:22px;margin:8px;min-height:1.5em}
+</style>
+</head>
+<body>
+<h2>ตรวจจับมือ แบ / กำ</h2>
+<button id="start">เปิดกล้อง</button>
+<div id="status">กดปุ่มเพื่อเริ่ม</div>
+<canvas id="view" width="640" height="480"></canvas>
+<video id="cam" playsinline muted style="display:none"></video>
+
+<script type="module">
+const CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+const btn = document.getElementById("start");
+const statusEl = document.getElementById("status");
+const video = document.getElementById("cam");
+const canvas = document.getElementById("view");
+const ctx = canvas.getContext("2d");
+
+const LINES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+
+const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
+
+function classify(p){
+  // นิ้วเหยียด = ปลายนิ้วอยู่ไกลจากข้อมือกว่าข้อกลางชัดเจน
+  const fingers = [[8,6],[12,10],[16,14],[20,18]]
+    .filter(([tip,pip]) => dist(p[tip],p[0]) > dist(p[pip],p[0]) * 1.15).length;
+  const thumb = dist(p[4],p[17]) > dist(p[3],p[17]) * 1.1 ? 1 : 0;
+  if (fingers === 0) return { text:"กำมือ ✊", color:"#ef4444" };
+  if (fingers === 4) return { text:"แบมือ ✋", color:"#22c55e" };
+  return { text:`ชู ${fingers + thumb} นิ้ว`, color:"#facc15" };
+}
+
+function draw(result){
+  const w = canvas.width, h = canvas.height;
+  // ภาพกลับด้านแบบกระจก
+  ctx.save(); ctx.translate(w,0); ctx.scale(-1,1); ctx.drawImage(video,0,0,w,h); ctx.restore();
+
+  const labels = [];
+  result.landmarks.forEach((hand,i) => {
+    const pts = hand.map(p => ({ x:(1-p.x)*w, y:p.y*h }));
+    const g = classify(result.worldLandmarks[i]);
+    labels.push(g.text);
+
+    ctx.strokeStyle = g.color; ctx.lineWidth = 3;
+    LINES.forEach(([a,b]) => { ctx.beginPath(); ctx.moveTo(pts[a].x,pts[a].y); ctx.lineTo(pts[b].x,pts[b].y); ctx.stroke(); });
+    ctx.fillStyle = "#fff";
+    pts.forEach(p => { ctx.beginPath(); ctx.arc(p.x,p.y,4,0,Math.PI*2); ctx.fill(); });
+
+    // กรอบครอบมือ
+    const xs = pts.map(p=>p.x), ys = pts.map(p=>p.y), pad = 20;
+    const x = Math.min(...xs)-pad, y = Math.min(...ys)-pad;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(x, y, Math.max(...xs)-x+pad, Math.max(...ys)-y+pad);
+
+    ctx.font = "bold 26px system-ui";
+    const tw = ctx.measureText(g.text).width + 16;
+    const lx = Math.max(0, Math.min(x, w-tw)), ly = Math.max(0, y-36);
+    ctx.fillStyle = g.color; ctx.fillRect(lx,ly,tw,36);
+    ctx.fillStyle = "#000"; ctx.fillText(g.text, lx+8, ly+27);
+  });
+  statusEl.textContent = labels.join("  |  ") || "ไม่พบมือ";
+}
+
+btn.onclick = async () => {
+  btn.disabled = true;
+  try {
+    statusEl.textContent = "กำลังเปิดกล้อง...";
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error("เบราว์เซอร์นี้ไม่ให้ใช้กล้อง (ต้องเปิดผ่าน https หรือ localhost)");
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:"user", width:{ideal:640} } });
+    await video.play();
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+
+    statusEl.textContent = "กำลังโหลดโมเดล...";
+    const { HandLandmarker, FilesetResolver } = await import(CDN + "/vision_bundle.mjs");
+    const files = await FilesetResolver.forVisionTasks(CDN + "/wasm");
+    const landmarker = await HandLandmarker.createFromOptions(files, {
+      baseOptions:{ modelAssetPath: MODEL }, runningMode:"VIDEO", numHands:2
+    });
+
+    btn.style.display = "none";
+    let last = -1;
+    (function loop(){
+      if (video.currentTime !== last) {
+        last = video.currentTime;
+        draw(landmarker.detectForVideo(video, performance.now()));
+      }
+      requestAnimationFrame(loop);
+    })();
+  } catch (e) {
+    video.srcObject?.getTracks().forEach(t => t.stop());
+    statusEl.textContent = "เกิดข้อผิดพลาด: " + e.message;
+    btn.disabled = false;
+  }
+};
+</script>
+</body>
+</html>
