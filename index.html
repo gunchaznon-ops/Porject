@@ -78,6 +78,23 @@ function palmFlat(p){
   return Math.abs(n[1]) / (Math.hypot(...n)||1) > .6;
 }
 
+// bend angle in degrees between bone a-b and bone c-d (0 = straight)
+function bend(p,a,b,c,d){
+  const u=[p[b].x-p[a].x, p[b].y-p[a].y, p[b].z-p[a].z], v=[p[d].x-p[c].x, p[d].y-p[c].y, p[d].z-p[c].z];
+  const cos=(u[0]*v[0]+u[1]*v[1]+u[2]*v[2])/(Math.hypot(...u)*Math.hypot(...v)||1);
+  return Math.acos(Math.max(-1,Math.min(1,cos)))*180/Math.PI;
+}
+function fingerStates(p, prev, palm){
+  // two thresholds: a finger only changes state when clearly straight or clearly bent
+  const up = [5,9,13,17].map((m,i) => {
+    const total = bend(p,0,m,m,m+1) + bend(p,m,m+1,m+1,m+3);
+    return prev[i+1] ? total < 115 : total < 80;
+  });
+  const out = dist(p[4],p[5])/palm, curl = bend(p,1,2,2,3) + bend(p,2,3,3,4);
+  const thumb = prev[0] ? out > .5 && curl < 85 : out > .65 && curl < 60;
+  return [thumb, ...up];
+}
+
 function analyse(result, now){
   const seen = new Set();
   result.landmarks.forEach((lm,i) => {
@@ -93,7 +110,8 @@ function analyse(result, now){
     }) : raw;
     const p = result.worldLandmarks[i];
     const palm = dist(p[0],p[9]) || .08;
-    const ext = [[8,6],[12,10],[16,14],[20,18]].map(([t,m]) => dist(p[t],p[0]) > dist(p[m],p[0])*1.15);
+    h.up = fingerStates(p, h.up || [], palm);
+    const ext = h.up.slice(1);
     const n = ext.filter(Boolean).length;
 
     // snap: thumb + middle touch, then middle flicks down
@@ -117,6 +135,8 @@ function analyse(result, now){
     if (mode !== "purple" && mode !== "duo") h.purple = false;
 
     // push: hand grows quickly on screen (or index points at camera)
+    if (mode !== h.cand) { h.cand = mode; h.count = 0; }
+    if (++h.count < 3 && mode !== "thumb") mode = h.mode || null;
     if (mode !== h.mode) h.hist = [];
     h.mode = mode;
     const size = d2(raw[0],raw[9]) + d2(raw[5],raw[17]);
@@ -152,6 +172,15 @@ function render(now, dt){
     ctx.strokeStyle = "rgba(0,255,200,.6)"; ctx.lineWidth = 2;
     LINES.forEach(([a,b]) => { ctx.beginPath(); ctx.moveTo(c[a].x,c[a].y); ctx.lineTo(c[b].x,c[b].y); ctx.stroke(); });
     ctx.strokeRect(Math.min(...xs)-15, Math.min(...ys)-15, Math.max(...xs)-Math.min(...xs)+30, Math.max(...ys)-Math.min(...ys)+30);
+
+    ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+    ["โป้ง","ชี้","กลาง","นาง","ก้อย"].forEach((name,i) => {
+      const t = c[4+i*4], tw = ctx.measureText(name).width+8;
+      ctx.fillStyle = hd.up[i] ? "#22c55e" : "#ef4444";
+      ctx.fillRect(t.x-tw/2, t.y-26, tw, 18);
+      ctx.fillStyle = "#000"; ctx.fillText(name, t.x, t.y-12);
+    });
+    ctx.textAlign = "start";
 
     ctx.globalCompositeOperation = "lighter";
     const s = d2(c[0],c[9]);
@@ -220,7 +249,7 @@ btn.onclick = async () => {
     const { HandLandmarker, FilesetResolver } = await import(CDN + "/vision_bundle.mjs");
     const files = await FilesetResolver.forVisionTasks(CDN + "/wasm");
     const landmarker = await HandLandmarker.createFromOptions(files, {
-      baseOptions:{ modelAssetPath: MODEL, delegate:"GPU" }, runningMode:"VIDEO", numHands:2
+      baseOptions:{ modelAssetPath: MODEL, delegate:"GPU" }, runningMode:"VIDEO", numHands:2, minHandDetectionConfidence:.6, minHandPresenceConfidence:.6, minTrackingConfidence:.6
     });
 
     btn.style.display = "none";
