@@ -43,6 +43,16 @@ function classify(p){
   return { text:`ชู ${fingers + thumb} นิ้ว`, color:"#facc15" };
 }
 
+let smooth = [];
+function smoothHand(hand,i){
+  const prev = smooth[i];
+  return smooth[i] = hand.map((p,j) => {
+    if (!prev) return { x:p.x, y:p.y };
+    const q = prev[j], k = Math.min(1, 0.35 + Math.hypot(p.x-q.x, p.y-q.y) * 20);
+    return { x:q.x + (p.x-q.x)*k, y:q.y + (p.y-q.y)*k };
+  });
+}
+
 function draw(result){
   const w = canvas.width, h = canvas.height;
   // ภาพกลับด้านแบบกระจก
@@ -50,7 +60,7 @@ function draw(result){
 
   const labels = [];
   result.landmarks.forEach((hand,i) => {
-    const pts = hand.map(p => ({ x:(1-p.x)*w, y:p.y*h }));
+    const pts = smoothHand(hand,i).map(p => ({ x:(1-p.x)*w, y:p.y*h }));
     const g = classify(result.worldLandmarks[i]);
     labels.push(g.text);
 
@@ -71,6 +81,7 @@ function draw(result){
     ctx.fillStyle = g.color; ctx.fillRect(lx,ly,tw,36);
     ctx.fillStyle = "#000"; ctx.fillText(g.text, lx+8, ly+27);
   });
+  smooth.length = result.landmarks.length;
   statusEl.textContent = labels.join("  |  ") || "ไม่พบมือ";
 }
 
@@ -79,7 +90,7 @@ btn.onclick = async () => {
   try {
     statusEl.textContent = "กำลังเปิดกล้อง...";
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("เบราว์เซอร์นี้ไม่ให้ใช้กล้อง (ต้องเปิดผ่าน https หรือ localhost)");
-    video.srcObject = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:"user", width:{ideal:640} } });
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:"user", width:{ideal:640}, height:{ideal:480}, frameRate:{ideal:30} } });
     await video.play();
     canvas.width = video.videoWidth; canvas.height = video.videoHeight;
 
@@ -87,15 +98,16 @@ btn.onclick = async () => {
     const { HandLandmarker, FilesetResolver } = await import(CDN + "/vision_bundle.mjs");
     const files = await FilesetResolver.forVisionTasks(CDN + "/wasm");
     const landmarker = await HandLandmarker.createFromOptions(files, {
-      baseOptions:{ modelAssetPath: MODEL }, runningMode:"VIDEO", numHands:2
+      baseOptions:{ modelAssetPath: MODEL, delegate:"GPU" }, runningMode:"VIDEO", numHands:2
     });
 
     btn.style.display = "none";
-    let last = -1;
+    let last = -1, result = { landmarks:[], worldLandmarks:[] };
     (function loop(){
       if (video.currentTime !== last) {
         last = video.currentTime;
-        draw(landmarker.detectForVideo(video, performance.now()));
+        result = landmarker.detectForVideo(video, performance.now());
+        draw(result);
       }
       requestAnimationFrame(loop);
     })();
